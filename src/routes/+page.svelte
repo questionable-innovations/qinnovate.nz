@@ -2,6 +2,9 @@
 	import { onMount, tick } from 'svelte';
 	import { browser } from '$app/environment';
 	import Stage from '$lib/Stage.svelte';
+	import Portfolios from '$lib/Portfolios.svelte';
+	import { orbitFor } from '$lib/fleet';
+	import { PORTFOLIOS } from '$lib/portfolios';
 	import { createKessler, GROUND } from '$lib/options/kessler';
 	import { HAND_COUNT } from '$lib/hand-count';
 
@@ -122,7 +125,17 @@
 		location.assign('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
 	};
 
-	const setup = createKessler({ track, qi, rick });
+	let portfolios: Portfolios | undefined = $state();
+	let grounded = $state(false);
+
+	const setup = createKessler({
+		track,
+		qi,
+		rick,
+		satellites: PORTFOLIOS.map((_, i) => orbitFor(i)),
+		satellite: (...at) => portfolios?.place(...at),
+		held: () => portfolios?.held() ?? -1
+	});
 </script>
 
 <svelte:head>
@@ -150,11 +163,20 @@
 	{@html `<script type="application/ld+json">${jsonld}</script>`}
 </svelte:head>
 
-<Stage {setup} ground={GROUND} poster="/poster.avif" options={{ pitchLimit: Infinity }} />
+<Stage
+	{setup}
+	ground={GROUND}
+	poster="/poster.avif"
+	options={{ pitchLimit: Infinity }}
+	onunsupported={() => (grounded = true)}
+/>
+
 
 <svg class="leader" aria-hidden="true">
 	<path bind:this={leader} pathLength="1" />
 </svg>
+
+<Portfolios bind:this={portfolios} {grounded} lost={down} />
 
 <h1 class:down class:plain class:writing bind:this={heading} style:--qw={hand?.q.w} style:--qh={hand?.q.h}>
 	<a href={ORG} rel="me">

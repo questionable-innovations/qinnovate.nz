@@ -6,21 +6,27 @@
 		setup,
 		options = {},
 		ground = '#13151c',
-		poster
+		poster,
+		onunsupported
 	}: {
 		setup: Setup;
 		options?: StageOptions;
 		ground?: string;
 		/** still shown instead when there's no hardware-accelerated WebGL2 */
 		poster?: string;
+		onunsupported?: () => void;
 	} = $props();
 
 	let canvas: HTMLCanvasElement;
 	let unsupported = $state(false);
 
 	onMount(() => {
-		const stop = mount(canvas, setup, { ...options, onFail: () => (unsupported = true) });
-		if (!stop) unsupported = true;
+		const fail = () => {
+			unsupported = true;
+			onunsupported?.();
+		};
+		const stop = mount(canvas, setup, { ...options, onFail: fail });
+		if (!stop) fail();
 		return () => stop?.();
 	});
 </script>

@@ -284,6 +284,8 @@ void main() {
 // ---------------------------------------------------------------- orbital helpers (CPU mirror)
 
 type El = { a: number; e: number; inc: number; raan: number; argp: number };
+/** an orbit plus where on it to start */
+export type Satellite = El & { M0: number };
 
 function kepler(M: number, e: number) {
 	let E = M + e * Math.sin(M);
@@ -575,6 +577,12 @@ export type KesslerHooks = {
 	qi?: () => void;
 	/** someone tapped one of the red dots that rise out of their wreckage */
 	rick?: () => void;
+	/** objects the page draws itself, carried along their own orbits */
+	satellites?: Satellite[];
+	/** every frame, per satellite: position in CSS px, visibility (0..1), on-screen heading (radians, clockwise) */
+	satellite?: (i: number, x: number, y: number, visible: number, heading: number) => void;
+	/** the satellite being looked at, or -1: it holds still and its orbit lights up */
+	held?: () => number;
 	/** fired once when the opening sequence has settled */
 	settled?: () => void;
 };
@@ -832,6 +840,8 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		gl.bufferSubData(gl.ARRAY_BUFFER, (o + 6) * 4, data.subarray(o + 6, o + 7));
 	};
 
+	const sats = (hooks.satellites ?? []).map((el) => ({ el, M: el.M0, rate: 1, lit: 0, pos: [0, 0, 0] }));
+
 	// ---- state
 	let sim = 0;
 	// the opening sequence runs on wall time so it plays even while the sim is frozen
@@ -917,6 +927,17 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		else if (part > 0) gl.drawArrays(gl.LINE_STRIP, 0, Math.max(2, Math.floor(LOOP_N * part)));
 	};
 
+	const drawTrail = (el: El, M: number, len: number, alpha: number, color: number[]) => {
+		gl.uniform4f(uL.uEl, el.a, el.e, el.inc, el.raan);
+		gl.uniform1f(uL.uArgp, el.argp);
+		gl.uniform1f(uL.uMode, 1);
+		gl.uniform1f(uL.uM, M);
+		gl.uniform1f(uL.uLen, len);
+		gl.uniform1f(uL.uAlpha, alpha);
+		gl.uniform3fv(uL.uColor, color);
+		gl.drawArrays(gl.LINE_STRIP, 0, TRAIL_N);
+	};
+
 	/** adaptive quality: after the intro, watch 2 s windows of frame time */
 	const watchPerf = (dt: number) => {
 		if (intro < INTRO + 1 || tier >= 2 || document.hidden) return;
@@ -955,6 +976,15 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		const rulesIn = ramp(intro, 1.6, 3.6);
 		const trackIn = ramp(intro, 2.8, 3.8) * (qiAlive ? 1 : 1 - ramp(intro, qiGone, qiGone + 0.25));
 		const ready = intro > INTRO;
+		const held = hooks.held?.() ?? -1;
+		const satsIn = ramp(intro, 2.6, 3.8);
+		sats.forEach((s, i) => {
+			const ease = 1 - Math.exp(-dt * 8);
+			s.rate += ((i === held ? 0 : 1) - s.rate) * ease;
+			s.lit += ((i === held ? 1 : 0) - s.lit) * ease;
+			s.M = wrap(s.M + nOf(s.el.a) * dt * ctx.motion * s.rate);
+			orbitE(s.el.a, s.el.e, s.el.inc, s.el.raan, s.el.argp, kepler(s.M, s.el.e), s.pos);
+		});
 		if (!settledFired && ready) {
 			settledFired = true;
 			hooks.settled?.();
@@ -989,7 +1019,7 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		}
 
 		// hover (mouse only): lock onto the dot under the pointer, re-picking as it moves
-		if (!ctx.coarse && ctx.pointer.inside && !ctx.orbit.dragging && ready && rickAt < 0) {
+		if (!ctx.coarse && ctx.pointer.inside && !ctx.orbit.dragging && ready && rickAt < 0 && held < 0) {
 			const x = ctx.pointer.tx, y = ctx.pointer.ty;
 			const red = redHit(x, y, 20);
 			if (red >= 0) hover = RED_H - red;
@@ -1067,16 +1097,12 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		);
 		if (hoverA > 0.01 && hoverShown >= 0) drawLoop(stateOf(hoverShown, sim).el, 0.3 * hoverA, C_LIGHT);
 
-		// tracked object trail
+		for (const { el, lit } of sats) if (lit > 0.01) drawLoop(el, 0.5 * lit, C_LIGHT);
+
+		// trails
 		gl.bindVertexArray(trailVao);
-		gl.uniform4f(uL.uEl, TRACK.a, TRACK.e, TRACK.inc, TRACK.raan);
-		gl.uniform1f(uL.uArgp, TRACK.argp);
-		gl.uniform1f(uL.uMode, 1);
-		gl.uniform1f(uL.uM, trackM);
-		gl.uniform1f(uL.uLen, 0.8 * trackIn);
-		gl.uniform1f(uL.uAlpha, 0.85 * trackIn);
-		gl.uniform3fv(uL.uColor, C_SODIUM);
-		if (trackIn > 0) gl.drawArrays(gl.LINE_STRIP, 0, TRAIL_N);
+		if (trackIn > 0) drawTrail(TRACK, trackM, 0.8 * trackIn, 0.85 * trackIn, C_SODIUM);
+		for (const { el, M, lit } of sats) if (satsIn > 0) drawTrail(el, M, 0.45 * satsIn, (0.45 + 0.4 * lit) * satsIn, C_LIGHT);
 
 		// debris: a prefix of the shuffled swarm, plus every live breakup
 		gl.useProgram(pDebris);
@@ -1145,6 +1171,20 @@ export const createKessler = (hooks: KesslerHooks = {}): Setup => (ctx) => {
 		}
 		gl.depthMask(true);
 
+		if (hooks.satellite) {
+			const cssW = ctx.w / ctx.dpr, cssH = ctx.h / ctx.dpr;
+			sats.forEach(({ el, M, pos }, i) => {
+				const [px, py, , w] = project(cam.vp, pos);
+				const [qx, qy] = project(cam.vp, orbitE(el.a, el.e, el.inc, el.raan, el.argp, kepler(wrap(M + 0.02), el.e), tmp));
+				hooks.satellite!(
+					i,
+					((px + 1) / 2) * cssW,
+					((1 - py) / 2) * cssH,
+					w > 0 && !occluded(cam.eye, pos) ? satsIn : 0,
+					Math.atan2((py - qy) * cssH, (qx - px) * cssW)
+				);
+			});
+		}
 		if (hooks.track) {
 			const [px, py, , w] = project(cam.vp, trackPos);
 			const vis = w > 0 && !occluded(cam.eye, trackPos) ? trackIn : 0;
